@@ -1,0 +1,516 @@
+CrashLoopBackOff  
+
+An existing user-service pod in our EKS cluster started crashing suddenly. No new deployment was made; the pod was working fine earlier.
+
+
+Step 1: Identify the pod
+Check all pods in the namespace:
+
+kubectl get pods -n production
+
+Output:
+user-service-5d4f8b6c9f-abcde   0/1   CrashLoopBackOff   6   10m
+
+Pod is crashing repeatedly.
+
+Step 2: Check pod events
+kubectl describe pod user-service-5d4f8b6c9f-abcde -n production
+
+Events at the bottom may show:
+Back-off restarting failed container
+
+
+Step 3: Check pod logs
+kubectl logs user-service-5d4f8b6c9f-abcde -n production
+
+Logs show:
+
+FATAL: password authentication failed for user "db_user"
+Caused by: org.postgresql.util.PSQLException: FATAL: password authentication failed
+
+✅ Now we know: CrashLoopBackOff is caused by DB authentication failure.
+
+
+Step 4: Identify the root cause
+
+Confirm DB credentials in Kubernetes secrets:
+
+kubectl get secrets -n production
+kubectl describe secret user-service-db-secret -n production
+
+
+Check if the DB password was rotated or updated recently.
+In this case, the database team rotated the password, but the Kubernetes secret was not updated.
+
+The actual MYSQL database password for user db_user was changed for security reasons.
+This is common in production; passwords are rotated regularly.
+Result:
+
+Database rejects the connection → pod fails → CrashLoopBackOff.
+
+Step 1: Database team changes the password in MySQL
+
+Log in to MySQL as an admin:
+
+mysql -u root -p
+Change the user password (example: db_user):
+ALTER USER 'db_user'@'%' IDENTIFIED BY 'NewSecurePassword123!';
+
+✅ Now, any application using the old password cannot connect.
+
+in Devops side we did 
+
+echo -n 'NewSecurePassword123!' | base64
+# Output: TkV3U2VjdXJlUGFzc3dvcmQxMjMh
+
+and insert in 
+
+kubectl edit secret user-service-db-secret -n production
+
+kubectl rollout restart deployment user-service -n production
+
+
+
+
+
+Step 5: Fix the issue
+
+Update the secret with the correct DB password:
+kubectl edit secret user-service-db-secret -n production
+
+Update db-password field with the new password (base64 encoded).
+Restart the pod to pick up new secret:
+
+kubectl rollout restart deployment user-service -n production
+
+
+Step 6: Verify
+
+Check pod status:
+
+kubectl get pods -n production
+
+user-service-5d4f8b6c9f-xyz123   1/1   Running   0   2m
+
+
+Check logs:
+
+kubectl logs user-service-5d4f8b6c9f-xyz123 -n production
+
+Logs show no errors.
+Pod is healthy and connected to the database.
+
+
+=
+Duration of downtime
+
+In our case, the issue was identified and fixed quickly (usually 5–10 minutes in production) because:
+
+Logs immediately pointed to DB authentication failure.
+
+Updating the secret and restarting the pod is fast.
+
+
+"In production, our user-service pod went into CrashLoopBackOff due to a database authentication failure. Prometheus detected the pod failure, Grafana triggered an alert, and a ServiceNow incident ticket was automatically created. We checked pod logs and identified that the MySQL password had been rotated but the Kubernetes Secret was still using the old password. We updated the secret with the new password and restarted the deployment, which restored service in under 10 minutes. The incident was documented in ServiceNow, and RCA showed the root cause was outdated credentials. We also implemented preventive measures to automate secret updates and reduce future downtime."
+
+=======================
+
+
+
+Breaking down the sentence:
+“The database team rotated the password, but the Kubernetes secret was not updated.”
+Database team rotated the password
+The actual MYSQL database password for user db_user was changed for security reasons.
+This is common in production; passwords are rotated regularly.
+Kubernetes secret was not updated
+Your Kubernetes pod uses a Secret to get the DB password.
+Since the secret still contains the old password, the pod tries to connect to the database using the outdated password.
+Result:
+Database rejects the connection → pod fails → CrashLoopBackOff.
+
+
+Step 1: Database team changes the password in MySQL
+Log in to MySQL as an admin:
+mysql -u root -p
+Change the user password (example: db_user):
+ALTER USER 'db_user'@'%' IDENTIFIED BY 'NewSecurePassword123!';
+
+'db_user' → the username your app uses.
+'%' → host from which the user can connect (any host).
+'NewSecurePassword123!' → new password.
+Flush privileges (optional, for older MySQL versions):
+FLUSH PRIVILEGES;
+
+✅ Now, any application using the old password cannot connect.
+Impact:
+Existing pods in Kubernetes trying to connect with the old password will fail.
+Logs will show errors like:
+
+
+Access denied for user 'db_user'@'%' (using password: YES)
+Pod enters CrashLoopBackOff because it fails to start.
+
+Step 2: DevOps engineer updates the Kubernetes secret
+Pods in Kubernetes get database credentials from Secrets, not directly from code.
+
+Check the current secret:
+kubectl get secret user-service-db-secret -n production -o yaml
+
+
+Step 1: Incident Detection (ITIL / ITSM)
+
+Monitoring triggers alert:
+
+Tools like Prometheus, Datadog, or CloudWatch detect pod failures or CrashLoopBackOff.
+
+ITSM ticket automatically created in the incident management system (ServiceNow, Jira Service Desk, etc.)
+
+Example:
+
+Incident: user-service pod in CrashLoopBackOff, service unavailable
+Priority: High
+
+Step 2: Incident Logging and Categorization
+
+Incident logged with:
+
+Category: Application / Kubernetes / Database
+
+Impact: Production service down
+
+Urgency: High (affects users)
+
+Assign to DevOps / SRE team.
+
+Step 3: Investigation and Diagnosis
+
+DevOps team investigates the issue:
+
+kubectl get pods → Check pod status.
+
+kubectl logs <pod> → Identify error: DB authentication failure.
+
+Correlate with recent changes → Database team confirms password rotation.
+
+ITIL/ITSM principle: Root cause analysis (RCA) is part of incident resolution.
+
+
+Step 4: Resolution
+
+Technical fix:
+
+Update Kubernetes Secret with new DB password.
+
+Restart deployment to pick up updated secret:
+
+kubectl rollout restart deployment user-service -n production
+
+
+Verify pods are running and logs show successful DB connection.
+
+Step 5: Incident Closure
+
+Document actions in ITSM tool:
+
+Cause: DB password rotation
+
+Resolution: Secret updated, pods restarted
+
+Downtime: ~5–10 minutes
+
+Mark incident as resolved.
+
+"In production, one of our pods went into CrashLoopBackOff due to a database password rotation. ITSM monitoring triggered an incident. I investigated by checking pod logs, found DB authentication failure, updated the Kubernetes secret with the new password, restarted the pods, and restored service in under 10 minutes. The incident was logged, categorized, and resolved according to ITIL processes. We later implemented preventive measures to reduce recurrence."
+
+=============
+
+Step 1: Monitoring and Alerting
+
+Prometheus continuously scrapes metrics from Kubernetes pods, like:
+
+Pod status (CrashLoopBackOff)
+
+CPU / Memory usage
+
+DB connection errors (if exported as metrics)
+
+Grafana visualizes these metrics and can be configured with alert rules.
+
+Example alert: “user-service pod in CrashLoopBackOff for >2 minutes”
+
+Step 2: Automated Incident Creation
+
+Prometheus alert → sent to Alertmanager → integrated with ServiceNow.
+
+ServiceNow automatically creates an incident ticket with all details:
+
+Pod name
+
+Namespace
+
+Metric triggers (CrashLoopBackOff, error logs, CPU spike)
+
+Timestamp
+
+The incident is assigned to the DevOps/SRE team.
+
+
+Step 3: Incident Handling
+
+Receive the ticket in ServiceNow.
+
+Check Grafana dashboards → confirm the alert and scope of impact.
+
+Access Kubernetes → investigate pod logs:
+
+kubectl get pods -n production
+kubectl logs user-service-5d4f8b6c9f-abcde -n production
+
+
+Logs show DB authentication failure.
+
+Step 4: Resolution
+
+Update Kubernetes secret with the new DB password.
+
+Restart the deployment:
+
+kubectl rollout restart deployment user-service -n production
+
+
+Confirm pods are running and logs show successful DB connection.
+
+Step 5: Incident Closure in ServiceNow
+
+Update ticket with:
+
+Root cause: DB password rotation
+
+Resolution steps: Secret updated, pods restarted
+
+Downtime: ~5–10 minutes
+
+Close the ticket.
+
+=================================
+
+In production, our user-service pod suddenly went into CrashLoopBackOff. No new deployment was done—the pod was running fine before.
+
+
+Step 1: Incident Detection via Monitoring
+
+Prometheus continuously monitors Kubernetes pods.
+
+Grafana dashboards visualize metrics like pod status, CPU, memory, and database connectivity.
+
+When the pod stayed in CrashLoopBackOff for more than 2 minutes, Grafana triggered an alert, which was sent to ServiceNow via integration.
+
+An incident ticket was automatically created and assigned to the DevOps team:
+
+Incident: user-service pod in CrashLoopBackOff
+Priority: High
+Impact: Production service unavailable
+
+
+Step 2: Investigation and Diagnosis
+
+We checked Grafana metrics → confirmed pod failure.
+
+Investigated the pod in Kubernetes:
+
+kubectl get pods -n production
+kubectl logs user-service-5d4f8b6c9f-abcde -n production
+
+
+Logs showed:
+
+Access denied for user 'db_user'@'%' (using password: YES)
+
+
+Root cause identified: database password was rotated by the MySQL team, but the Kubernetes Secret still had the old password.
+
+Step 3: Resolution
+
+Updated the Kubernetes secret with the new password:
+
+echo -n 'NewSecurePassword123!' | base64
+kubectl edit secret user-service-db-secret -n production
+
+
+Restarted the deployment to pick up the updated secret:
+
+kubectl rollout restart deployment user-service -n production
+
+
+Verified the pods were running:
+
+kubectl get pods -n production
+kubectl logs user-service-xyz123 -n production
+
+
+Logs showed successful DB connection → service restored.
+
+Step 4: Incident Closure and Documentation
+
+Updated ServiceNow ticket with:
+
+Root cause: MySQL password rotation not reflected in Kubernetes Secret
+
+Resolution steps: Secret updated, pods restarted
+
+Downtime: ~5–10 minutes
+
+Marked ticket as resolved.
+
+Step 5: RCA (Root Cause Analysis) & Preventive Action
+
+RCA: CrashLoopBackOff caused by outdated DB password in Kubernetes Secret.
+
+Preventive measures implemented:
+
+Added documentation and alert workflow for DB password rotations.
+
+Scheduled automated secret updates for future rotations.
+
+Ensured multiple replicas of pods to reduce downtime.
+
+================================
+
+how a Grafana dashboard can show CrashLoopBackOff in Kubernetes. I’ll describe it in a way that’s both practical and interview-friendly.
+
+1️⃣ Metrics Required
+
+Grafana itself doesn’t collect metrics—it visualizes data from Prometheus. So first, Prometheus must be scraping metrics from your Kubernetes cluster.
+
+For CrashLoopBackOff, you typically monitor:
+
+kube_pod_status_phase{phase="Failed"} → counts pods in failed state
+
+kube_pod_container_status_restarts_total → number of container restarts
+
+kube_pod_container_status_waiting_reason → reason why pod is waiting (e.g., CrashLoopBackOff)
+
+These metrics come from the Kube State Metrics exporter, which Prometheus scrapes.
+
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+2 🚨 CrashLoopBackOff – New Deployment Real-Time Example
+
+A new version of user-service was deployed to production.
+The deployment succeeded, but pods immediately went into CrashLoopBackOff.
+
+Step 1: New deployment happens
+Developer merged code → CI/CD pipeline triggered → new image deployed:
+
+kubectl apply -f deployment.yaml
+
+Pods start but fail repeatedly.
+
+kubectl get pods -n production
+
+Output:
+user-service-7d9c8f5b4c-xyz12   0/1   CrashLoopBackOff   5   3m
+
+Step 2: Check pod events
+kubectl describe pod user-service-7d9c8f5b4c-xyz12 -n production
+
+Events:
+Back-off restarting failed container
+
+➡️ Confirms container is starting and crashing immediately.
+
+Step 3: Check pod logs (MOST IMPORTANT)
+kubectl logs user-service-7d9c8f5b4c-xyz12 -n production
+
+Logs show:
+Error: Cannot find module '/app/config/config.json'
+Application failed to start
+
+✅ Now we know: application is crashing at startup.
+
+Step 4: Identify root cause (New Deployment Issue)
+What changed?
+
+This was a new deployment
+
+In the new Docker image:
+Developer changed config file path
+But forgot to update Dockerfile 
+
+Old version expected:
+
+/app/config.json
+
+New version expects:
+
+/app/config/config.json
+
+But the file does not exist inside the container.
+
+Step 5: Verify inside the container
+kubectl exec -it user-service-7d9c8f5b4c-xyz12 -n production -- sh
+
+ls /app/config
+
+
+Output:
+
+No such file or directory
+
+➡️ Confirms missing file → app crashes → CrashLoopBackOff.
+
+
+Step 6: Fix the issue
+Option 1: Fix Dockerfile
+
+Update Dockerfile to copy correct path:
+
+COPY config/config.json /app/config/config.json
+
+Step 7: Redeploy
+kubectl apply -f deployment.yaml
+
+
+Check pods:
+
+kubectl get pods -n production
+
+
+Output:
+
+user-service-7d9c8f5b4c-abc99   1/1   Running   0   1m
+
+Step 8: Verify logs
+kubectl logs user-service-7d9c8f5b4c-abc99 -n production
+
+
+Logs:
+
+Application started successfully
+Connected to database
+
+
+✅ Issue resolved.
+
+After a new deployment, our pods went into CrashLoopBackOff. I checked pod logs and saw the application was failing at startup due to a missing config file. The new version expected the config at a different path, but the Dockerfile/ConfigMap wasn’t updated. I fixed the path, redeployed the application, and the pods came up successfully. This was a classic new-deployment CrashLoopBackOff caused by a configuration mismatch.”
+
+
+
+
+========================================
+
+A config file is a file that stores application settings, not code logic.
+
+Examples of things inside a config file:
+
+Database URL
+
+DB username/password
+
+Port number
+
+API keys
+
+Feature flags
+
+Environment settings (dev / prod)

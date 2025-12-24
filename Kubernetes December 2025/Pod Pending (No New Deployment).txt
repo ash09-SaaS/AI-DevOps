@@ -1,0 +1,389 @@
+Pod Stuck in Pending (No New Deployment)
+
+“The application filled its disk during normal operation. When the pod restarted, Kubernetes could not bind the PVC, 
+causing the pod to remain Pending. We resolved the issue by expanding the existing persistent volume, 
+after which Kubernetes automatically scheduled the pod and restored the service without redeploying the application.”
+
+🟢 Step 0: Normal State (Before Incident)
+Application was running normally
+Pod state: Running
+PVC state: Bound
+EFS-SC  volume had sufficient free space
+
+Users were actively using the application
+👉 No deployment, no configuration change, no code change
+
+
+🔴 Step 1: Storage Gradually Filled Up
+
+What happened
+Application continuously generated:
+reports,log files,export data
+The EFS volume attached to the pod slowly reached 100% capacity
+What changed
+Disk usage increased to full
+Write operations started failing
+
+📌 Application may still appear running for some time
+
+🔥 Step 2: Pod Restart Triggered (Incident Start)
+
+Why pod restarted
+
+One of the following happened:
+Application crashed due to disk write failure
+Node rebooted due to maintenance or issue
+Kubernetes rescheduled the pod
+
+What changed
+
+Existing pod was terminated
+Kubernetes tried to start a new pod instance
+
+
+🟠 Step 3: Kubernetes Attempted to Recreate Pod
+
+Kubernetes startup sequence
+
+Scheduler selected a node
+
+Kubernetes tried to: Attach the PVC
+
+Mount the volume
+
+Container startup depends on storage being ready
+
+📌 Storage must be healthy before container starts
+
+
+❌ Step 4: PVC Could Not Be Bound
+
+What Kubernetes detected
+
+Underlying EFS volume was full
+
+No free or expandable storage available at that moment
+
+Result
+
+PVC state changed to: Pending
+
+Pod state stayed: Pending
+
+What we observed
+
+kubectl get pods
+
+reporting-service-abc   Pending
+
+
+kubectl describe pod reporting-service-abc
+
+pod has unbound immediate PersistentVolumeClaims
+
+kubectl get pvc
+
+report-pvc   Pending
+
+🧠 Root Cause Identified
+The application required storage to start, but Kubernetes could not attach a usable volume because the disk had reached capacity, 
+so the pod could not be scheduled.
+
+📌 This was an ongoing runtime issue, not a deployment issue
+
+
+🛠 Step 5: Resolution – What Changes We Made
+Decision
+
+We expanded the existing storage instead of recreating it.
+
+Why this approach
+Application data was still required
+Deleting PVC/PV would cause data loss
+StorageClass allowed volume expansion
+
+🔧 Change Performed
+
+1️⃣ Updated PVC size
+
+kubectl edit pvc report-pvc -n prod
+
+Changed:
+
+storage: 20Gi
+To:
+storage: 40Gi
+
+
+📌 This was the only manual change
+
+
+⚙️ What Happened Internally (Automatically)
+
+Kubernetes accepted the new PVC size
+
+CSI driver triggered AWS EBS resize
+
+EBS volume size increased at cloud level
+
+PV was updated automatically
+
+PVC remained Bound
+
+Filesystem expanded
+
+Scheduler retried pod scheduling
+
+👉 No redeployment
+👉 No pod deletion
+👉 No data loss
+
+
+✅ Step 6: Service Recovery
+kubectl get pods
+
+reporting-service-xyz   Running
+
+What changed
+
+Pod moved from Pending → Running
+
+Volume successfully mounted
+
+Application started normally
+
+Users regained access to reports
+
+===========================================================================================================================================================
+===========================================================================================================================================================
+===========================================================================================================================================================
+
+| Access Mode             | Can multiple pods mount simultaneously? | Notes                          |
+| ----------------------- | --------------------------------------- | ------------------------------ |
+| **ReadWriteOnce (RWO)** | ❌ Only 1 node at a time                 | Most AWS EBS volumes           |
+| **ReadWriteMany (RWX)** | ✅ Yes, multiple nodes                   | Use NFS, EFS, or GCP Filestore |
+| **ReadOnlyMany (ROX)**  | ✅ Yes, read-only                        | Shared for read                |
+
+
+
+2️⃣ Example PVC for 3 pods (Using RWX, EFS)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: report-pvc
+  namespace: prod
+spec:
+  accessModes:
+    - ReadWriteMany          # Allows multiple pods to mount simultaneously
+  storageClassName: efs-sc   # EFS-backed StorageClass
+  resources:
+    requests:
+      storage: 40Gi
+
+Explanation
+
+ReadWriteMany → Multiple pods can mount this PVC at the same time
+
+efs-sc → StorageClass that provisions AWS EFS volumes
+
+storage: 40Gi → Requested capacity
+
+Namespace = prod
+
+
+================================================
+
+Pod Example Using the Same PVC
+
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reporting-service-1
+  namespace: prod
+spec:
+  containers:
+    - name: app
+      image: reporting-app:latest
+      volumeMounts:
+        - name: report-storage
+          mountPath: /app/data
+  volumes:
+    - name: report-storage
+      persistentVolumeClaim:
+        claimName: report-pvc
+
+========================
+
+
+what you further action taken this issue could not happen again ?
+
+“After increasing the PVC size to 40Gi, we implemented monitoring and alerts for disk usage, 
+set up log rotation to prevent storage buildup, reviewed capacity planning for future growth, 
+and ensured the StorageClass allowed volume expansion. These steps ensure that pods will not fail due to PVC exhaustion again.”
+==========================================
+
+
+
+🔹 Goal
+
+Rotate application logs stored on a PVC (/app/logs)
+
+Prevent disk from filling → pods Pending or crashing
+
+Keep logs for 7 days and compress old files
+
+🔹 Step 1: Create or identify your PVC
+
+Your application logs should already be stored on a PersistentVolumeClaim. Example:
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: report-pvc
+  namespace: prod
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: gp3
+  resources:
+    requests:
+      storage: 40Gi
+
+
+This PVC will be shared between your app container and the logrotate sidecar.
+
+🔹 Step 2: Update your Pod/Deployment to add sidecar
+
+Here’s a Deployment snippet with a logrotate sidecar:
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reporting-service
+  namespace: prod
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reporting-service
+  template:
+    metadata:
+      labels:
+        app: reporting-service
+    spec:
+      containers:
+        # Application container
+        - name: app
+          image: reporting-app:latest
+          volumeMounts:
+            - name: report-storage
+              mountPath: /app/logs
+
+        # Sidecar container for logrotate
+        - name: logrotate
+          image: alpine:latest
+          command: ["/bin/sh", "-c", "crond -f -L /var/log/cron.log"]
+          volumeMounts:
+            - name: report-storage
+              mountPath: /app/logs
+            - name: logrotate-config
+              mountPath: /etc/logrotate.d
+
+      volumes:
+        - name: report-storage
+          persistentVolumeClaim:
+            claimName: report-pvc
+        - name: logrotate-config
+          configMap:
+            name: logrotate-config
+
+🔹 Step 3: Create a ConfigMap for logrotate config
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logrotate-config
+  namespace: prod
+data:
+  reporting-service: |
+    /app/logs/*.log {
+        daily
+        rotate 7
+        compress
+        missingok
+        notifempty
+    }
+
+
+✅ This ensures logrotate configuration is mounted inside the sidecar at /etc/logrotate.d/reporting-service.
+
+
+
+.
+
+🔹 Step 4: How it works internally
+
+Sidecar container runs crond continuously.
+
+logrotate reads the config from /etc/logrotate.d/reporting-service.
+
+Every day, logs in /app/logs/*.log are:
+
+Rotated (moved to .1, .2, etc.)
+
+Compressed (.gz)
+
+Old logs beyond 7 days are deleted
+
+Both app container and sidecar share the same PVC, so logs are managed without affecting the application.
+
+“A logrotate sidecar is a helper container in the same pod as the application, 
+which manages log rotation on shared persistent storage. It rotates logs, compresses them, and deletes old files 
+so the main application never runs into storage issues, and pods can continue running without interruption.”
+
+
+
+
+========
+🔹 What is a Logrotate Sidecar?
+
+Sidecar container = a secondary container running alongside your main app container in the same pod.
+
+Purpose: Manage tasks that complement the main application, e.g., log rotation, backup, metrics collection.
+
+In our case, the sidecar runs logrotate to rotate and compress application logs.
+
+Think of it as a helper container inside the pod.
+
+
+🔹 How it Works
+
+Both the app container and logrotate sidecar share the same PVC mounted at /app/logs.
+
+The app container continuously writes logs to /app/logs.
+
+The sidecar container runs logrotate (via cron or loop):
+
+Rotates log files daily
+
+Keeps a fixed number of old logs (e.g., 7)
+
+Compresses old logs to save space
+
+Deletes very old logs automatically
+
+Because both share the same PVC, the log rotation happens without touching the app.
+
+
+
+🔹 Why Use a Sidecar for Log Rotation?
+
+
+
+| Benefit                        | Explanation                                                     |
+| ------------------------------ | --------------------------------------------------------------- |
+| **Decouples responsibilities** | Main app focuses on business logic, sidecar handles logs        |
+| **No downtime**                | App continues writing logs while sidecar rotates them           |
+| **Reusability**                | Same sidecar container pattern can be reused for other apps     |
+| **PVC safe**                   | Keeps PVC from filling → prevents pods from Pending or crashing |
+
+

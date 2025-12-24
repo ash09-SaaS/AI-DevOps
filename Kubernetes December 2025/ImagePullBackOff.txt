@@ -1,0 +1,289 @@
+🚨 Kubernetes ImagePullBackOff (Wrong Image Tag) — Simple Explanation
+
+ImagePullBackOff occurred because Kubernetes was configured with an image tag that did not exist in Docker Hub. 
+The CI/CD pipeline did not push the image, so Kubernetes failed to pull it. 
+We fixed it by rolling back to a valid image and improved the pipeline to prevent it from happening again.
+
+❌ What actually happened
+
+1️⃣ Developer pushed code
+2️⃣ Pipeline created a new image tag → v2.1.3
+3️⃣ Image was NOT pushed to Docker Hub
+4️⃣ Kubernetes tried to pull v2.1.3
+5️⃣ Image not found ❌
+
+➡️ Result: ImagePullBackOff
+
+🔍 How we noticed the issue
+
+Check pods
+
+kubectl get pods
+
+You saw:
+
+ImagePullBackOff
+
+Check pod details
+
+kubectl describe pod <pod-name>
+
+
+Important error message:
+
+Failed to pull image "dockerhubuser/order-service:v2.1.3"
+manifest not found
+
+
+👉 This message is the BIG clue.
+
+🧠 What this error really means
+
+Kubernetes reached Docker Hub
+
+Authentication was fine
+
+Network was fine
+
+BUT the image tag does not exist
+
+So Kubernetes is saying:
+
+“I am looking for v2.1.3, but Docker Hub doesn’t have it.”
+
+🔎 How we confirmed the problem
+Check deployment image
+kubectl get deployment order-service -o yaml | grep image
+
+
+It showed:
+
+dockerhubuser/order-service:v2.1.3
+
+Check Docker Hub
+
+You looked in Docker Hub UI and saw:
+
+v2.1.1
+v2.1.2
+
+
+❌ No v2.1.3
+
+⚠️ Why this happens (Very common mistake)
+
+In CI/CD pipeline:
+
+docker build -t order-service:v2.1.3 .
+
+
+But:
+
+docker push order-service:v2.1.3
+
+
+❌ failed or was missing
+
+Pipeline still showed SUCCESS.
+
+
+So:
+
+Kubernetes expects v2.1.3
+
+Docker Hub does not have v2.1.3
+
+
+🛠️ How we fixed it (Production fix)
+🔥 Fast fix (Used in production)
+
+Roll back to last working image:
+
+kubectl set image deployment/order-service \
+order-service=dockerhubuser/order-service:v2.1.2
+
+
+✔ Pods restarted
+✔ Service restored
+
+🧰 Proper fix
+
+Push the missing image:
+
+docker build -t dockerhubuser/order-service:v2.1.3 .
+docker push dockerhubuser/order-service:v2.1.3
+
+
+Then restart:
+
+kubectl rollout restart deployment order-service
+
+✅ How we confirmed it’s fixed
+kubectl get pods
+
+
+Pods status:
+
+Running
+
+🧯 What we did to avoid this next time
+
+1️⃣ Fail pipeline if image push fails
+2️⃣ Verify image exists before deployment
+3️⃣ Use build-number or commit-SHA as image tag
+4️⃣ Never rely only on latest
+
+
+========================================
+
+🚨 ImagePullBackOff WITHOUT New Deployment
+(Disk Full)
+
+Application running fine for months,No deployments or code changes
+Suddenly, some pods fail with ImagePullBackOff,Old pods continue running normally
+This happens especially when:,Nodes run out of disk space,Local images get corrupted,Node’s container runtime cannot load existing image
+
+❌ What Actually Happened
+Step-by-step
+
+1️⃣ Node experienced disk pressure due to logs, metrics, or other pods
+2️⃣ Kubernetes scheduled pods to this node
+3️⃣ Node tried to use a cached image, but it was corrupted or partially removed
+4️⃣ Kubernetes tried to pull the image from the registry to replace it
+5️⃣ Pull failed due to network timeout, registry limits, or misconfigured local runtime → ImagePullBackOff
+
+🔍 How We Noticed the Issue
+kubectl get pods -n prod
+
+Old pods → Running
+New pods → ImagePullBackOff
+
+Describe failing pod
+kubectl describe pod <pod-name>
+
+Error often included:
+
+Failed to pull image "dockerhubuser/order-service:v1.1.2"
+Error response from daemon: received unexpected HTTP status: 500 Internal Server Error
+
+🧠 Why This Happened
+Old pods work → they already have the image loaded in memory or disk
+New pods fail → node cannot pull or load image due to disk corruption, full disk, or container runtime error
+
+🛠️ How We Resolved It (Step-wise)
+✅ Step 1: Check node disk space
+df -h
+Found node running out of disk space
+
+✅ Step 2: Clean up node storage
+Remove unused Docker images / containers:
+docker system prune -af
+Clean temporary files / logs
+
+Step 3: Trigger Kubernetes to reschedule pods safely
+
+kubectl rollout restart deployment order-service -n prod
+
+What happens:
+Kubernetes schedules new pods gradually (rolling update).
+New pods automatically pull images from the registry.
+Old pods continue serving traffic until new pods are ready → zero downtime.
+
+Check rollout status:
+kubectl rollout status deployment order-service -n prod
+All pods eventually transition to Running ✅.
+
+✅ Step 4: Delete failing pods
+kubectl delete pod <failed-pod>
+
+
+Kubernetes reschedules pods → new pods pull images successfully
+
+Status → Running ✅
+
+ImagePullBackOff occurred without a new deployment because the node either ran out of disk space or had a corrupted local image, 
+preventing Kubernetes from pulling or loading the image.
+
+
+===
+🧯 Preventive Actions
+3️⃣ Clean up old images and logs periodically
+
+==========
+
+Goal:
+
+Rotate container logs to prevent disk full Compress rotated logs Upload to S3
+
+Automate everything via cron
+
+Step 1: Create a log rotation directory
+mkdir -p /var/log/containers/archived
+
+Rotated logs will move here
+Keeps /var/log/containers clean
+
+Step 2: Write a shell script
+Example: /usr/local/bin/log_rotate_s3.sh
+
+#!/bin/bash
+
+# Variables
+LOG_DIR="/var/log/containers"
+ARCHIVE_DIR="$LOG_DIR/archived"
+S3_BUCKET="s3://my-k8s-logs/$(date +%Y/%m/%d)"
+
+# Step 1: Rotate logs
+for logfile in $LOG_DIR/*.log; do
+    if [ -f "$logfile" ]; then
+        mv "$logfile" "$ARCHIVE_DIR/$(basename $logfile).$(date +%Y%m%d%H%M%S)"
+        gzip "$ARCHIVE_DIR/$(basename $logfile).*"
+        # Create new empty file for logging
+        touch "$logfile"
+    fi
+done
+
+# Step 2: Upload to S3
+aws s3 cp $ARCHIVE_DIR $S3_BUCKET --recursive
+
+# Step 3: Optional - cleanup local rotated logs older than 30 days
+find $ARCHIVE_DIR -type f -mtime +30 -exec rm {} \;
+
+
+✅ What this script does:
+
+Moves current logs to archived/ with a timestamp
+Compresses rotated logs (.gz)
+Uploads rotated logs to S3
+Deletes local logs older than 30 days (optional)
+
+Step 3: Make script executable
+Step 3: Make script executable
+chmod +x /usr/local/bin/log_rotate_s3.sh
+
+Step 4: Automate via Cron
+crontab -e
+Add:
+0 1 * * * /usr/local/bin/log_rotate_s3.sh >> /var/log/logrotate_s3.log 2>&1
+Runs daily at 1 AM
+Logs output to logrotate_s3.log
+
+Step 5: Verify
+Check /var/log/containers/archived/ → rotated & compressed logs
+Check S3 bucket → logs uploaded correctly
+Ensure new log files exist in /var/log/containers/
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

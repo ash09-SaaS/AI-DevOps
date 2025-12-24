@@ -1,0 +1,305 @@
+Pod Stuck in Pending State - Insufficient CPU / Memory on Nodes
+“In the new Node.js deployment, the developer 
+added extra middleware and introduced in-memory caching for frequently accessed data to reduce database calls.
+
+“We faced this issue during a new production deployment. 
+Existing nodes were already near capacity, and the new version had higher resource requests, 
+so Kubernetes couldn’t schedule the pods and they stayed in Pending.”
+
+🔍 Step 1: Issue Detection (Monitoring & Alerts)
+Grafana Alert fired:
+Pod not running for more than 5 minutes
+Prometheus showed:
+Running pods = 0
+Desired replicas = 3
+📌 ITIL Phase:
+Service Operation – Event Management
+
+🧪 Step 2: Initial Investigation
+kubectl get pods -n prod
+
+Output:
+payment-service-xyz   0/1   Pending   0   6m
+
+Describe pod:
+kubectl describe pod payment-service-xyz -n prod
+
+🔴 Key Error Found
+0/4 nodes are available:
+Insufficient cpu
+Insufficient memory
+📌 Root cause hint found
+
+
+🧠 Step 3: Root Cause Analysis
+What actually happened?
+
+Developer updated resource requests:
+resources:
+  requests:
+    cpu: "1000m"
+    memory: "2Gi"
+
+Existing nodes:
+CPU: 2 vCPU
+Memory: 4 GiB
+Other workloads already consumed resources
+Scheduler couldn’t place new pod on any node
+
+📌 Why Pending?
+
+Kubernetes scheduler found no node that satisfied resource requests
+
+🛠 Step 4: Resolution
+
+✅ Option 1: Scale Node Group (Chosen in Production)
+eksctl scale nodegroup \
+  --cluster prod-cluster \
+  --name prod-ng \
+  --nodes 6
+
+✔ New node joined
+✔ Pod scheduled automatically
+
+✅ Step 5: Verification
+kubectl get pods -n prod
+
+Output:
+payment-service-abc   1/1   Running
+
+Check node placement:
+
+kubectl get pod -o wide
+✔ Service restored
+✔ Traffic normalized
+
+==================================================================================================================
+
+
+Pod Stuck in Pending State
+
+Root Cause: Insufficient CPU / Memory on Nodes
+
+🎯 Interview One-Line Answer
+
+“In production EKS, pods went into Pending due to insufficient CPU and memory after a deployment. 
+We identified it using kubectl describe pod, scaled the node group, restored service, 
+and later optimized resource requests. Incident was handled using ITIL incident and problem management with preventive actions added.”
+
+“We faced this issue during a new production deployment. 
+Existing nodes were already near capacity, and the new version had higher resource requests, 
+so Kubernetes couldn’t schedule the pods and they stayed in Pending.”
+
+
+🧩 Real Scenario (Production)
+
+Platform: AWS EKS
+Workload: payment-service
+Environment: Production
+Deployment triggered via CI/CD
+New pods never started
+Business impact: 🚫 Payment failures
+
+
+🔍 Step 1: Issue Detection (Monitoring & Alerts)
+
+Grafana Alert fired:
+Pod not running for more than 5 minutes
+Prometheus showed:
+Running pods = 0
+Desired replicas = 3
+📌 ITIL Phase:
+Service Operation – Event Management
+
+🧪 Step 2: Initial Investigation
+kubectl get pods -n prod
+Output:
+payment-service-xyz   0/1   Pending   0   6m
+
+Describe pod:
+kubectl describe pod payment-service-xyz -n prod
+
+
+🔴 Key Error Found
+0/4 nodes are available:
+Insufficient cpu
+Insufficient memory
+📌 Root cause hint found
+
+
+📌 ITIL Phase:
+Incident Management – Investigation & Diagnosis
+
+🧠 Step 3: Root Cause Analysis
+What actually happened?
+
+Developer updated resource requests:
+resources:
+  requests:
+    cpu: "1000m"
+    memory: "2Gi"
+
+Existing nodes:
+CPU: 2 vCPU
+Memory: 4 GiB
+Other workloads already consumed resources
+Scheduler couldn’t place new pod on any node
+
+
+📌 Why Pending?
+
+Kubernetes scheduler found no node that satisfied resource requests
+
+📌 ITIL Phase:
+Problem Management – Root Cause Analysis
+
+
+🛠 Step 4: Resolution (Multiple Options)
+✅ Option 1: Scale Node Group (Chosen in Production)
+eksctl scale nodegroup \
+  --cluster prod-cluster \
+  --name prod-ng \
+  --nodes 6
+
+
+✔ New node joined
+✔ Pod scheduled automatically
+
+
+✅ Step 5: Verification
+kubectl get pods -n prod
+
+
+Output:
+
+payment-service-abc   1/1   Running
+
+
+Check node placement:
+
+kubectl get pod -o wide
+
+
+✔ Service restored
+✔ Traffic normalized
+
+📌 ITIL Phase:
+Service Operation – Incident Resolution & Recovery
+
+📝 Step 6: Post-Incident Activities (ITSM Best Practices)
+🔁 Post Incident Review (PIR)
+
+What went wrong?
+
+Resource requests increased without capacity check
+
+What worked well?
+
+Alerts triggered early
+
+Auto-scaling quick
+
+📚 Knowledge Base Update
+
+Added KB Article:
+
+“Pod Pending due to Insufficient Resources”
+
+🛡 Preventive Actions (Change Management)
+
+Added pre-deployment checks in CI/CD:
+
+Validate resource requests
+
+Enabled Cluster Autoscaler
+
+Set resource quotas per namespace
+
+📌 ITIL Phase:
+
+Change Management
+
+Continual Service Improvement (CSI)
+
+=============================================================
+
+
+
+🚨 What went wrong in our case
+Developer changed config / feature
+
+Added encryption
+
+Added in-memory cache
+
+Added more logging
+
+They assumed:
+
+“Let me increase resources to be safe”
+
+So they set:
+
+requests:
+  cpu: 1000m
+  memory: 2Gi
+
+
+But reality was:
+
+App never used that much
+
+Nodes didn’t have free capacity
+
+Scheduler said ❌
+
+“We changed resource requests only after analyzing real usage. 
+The initial values were over-requested, causing pods to stay pending. 
+Reducing requests improved scheduling efficiency without impacting performance, while limits still protected the node.”
+
+
+
+
+🟢 Most Common Case (95% real-world): New Deployment
+What was already happening
+
+Old version pods were running fine
+
+Nodes were already near capacity
+
+Traffic was normal
+
+What triggered the issue
+
+Developer deployed a new version
+
+New pods had:
+
+higher CPU/memory requests
+
+Kubernetes tried to create new pods
+
+Scheduler failed → Pods stayed Pending
+
+📌 Very common after code or config change
+
+
+
+“In the new Node.js deployment, the developer 
+added extra middleware and introduced in-memory caching for frequently accessed data to reduce database
+
+
+
+
+🔹 Interview-Ready Explanation
+
+“Although EKS supports autoscaling via Cluster Autoscaler, in this case we manually scaled the node group because the Pending pods were impacting production users and we needed an immediate resolution. Autoscaler may not react fast enough, and manual scaling allowed us to quickly add the required EC2 nodes, restore service, and then optimize resource requests to prevent recurrence.”
+
+🔹 Optional Add-On (Prevention)
+
+“After the incident, we configured Cluster Autoscaler and set proper min/max nodes for the node group so future Pending pods would trigger automatic scaling, reducing the need for manual intervention.”
+
+
+
+
+
